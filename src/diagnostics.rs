@@ -8,7 +8,7 @@ use crate::signing;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Report unknown ghis configuration keys for doctor-style diagnostics.
 ///
@@ -48,6 +48,7 @@ pub enum DiagnosticCode {
     SshCommand,
     SshExternal,
     CredentialHelper,
+    HelperTarget,
     CredentialUsername,
     AuthorizationHeader,
     HttpExtraHeader,
@@ -330,6 +331,7 @@ pub fn scan_entries(
         };
         findings.push(foreign_finding(entry, category, entries, &owned, index));
     }
+    inspect_helper_targets(entries, &visible, &mut findings);
     inspect_effective_identity(profile, identities, &mut findings);
     DiagnosticReport::from_findings(findings)
 }
@@ -880,31 +882,120 @@ fn effective_credential_helpers(entries: &[ConfigEntry]) -> Vec<bool> {
     visible
 }
 
+/// Parsed targets of the managed helper command.
+struct GhisHelperTargets {
+    program: PathBuf,
+    config: PathBuf,
+}
+
 /// Recognize only the command shape ghis writes for its managed helper. A
 /// loose substring check could hide an unrelated helper containing the words
 /// "ghis credential-helper".
-fn is_ghis_helper(value: &str) -> bool {
-    let Some(command) = value.trim().strip_prefix('!') else {
-        return false;
-    };
-    let Some((program, arguments)) = command.split_once(" --config ") else {
-        return false;
-    };
-    let Some(config_argument) = arguments.strip_suffix(" credential-helper") else {
-        return false;
-    };
+fn parse_ghis_helper(value: &str) -> Option<GhisHelperTargets> {
+    let command = value.trim().strip_prefix('!')?;
+    let (program, arguments) = command.split_once(" --config ")?;
+    let config_argument = arguments.strip_suffix(" credential-helper")?;
     if config_argument.trim().is_empty() {
-        return false;
+        return None;
     }
-    let program = program.trim();
-    let program = program
-        .strip_prefix('\'')
-        .and_then(|program| program.strip_suffix('\''))
-        .unwrap_or(program);
-    Path::new(program)
+    let program = unquote_shell_argument(program.trim())?;
+    let config = unquote_shell_argument(config_argument.trim())?;
+    if Path::new(&program)
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "ghis")
+        != Some("ghis")
+    {
+        return None;
+    }
+    Some(GhisHelperTargets {
+        program: PathBuf::from(program),
+        config: PathBuf::from(config),
+    })
+}
+
+fn is_ghis_helper(value: &str) -> bool {
+    parse_ghis_helper(value).is_some()
+}
+
+/// Reverse the single-quote form written by `git::shell_quote`. Values without
+/// surrounding quotes are returned as-is: the writer always quotes, but a
+/// hand-written equivalent should not become unparseable.
+fn unquote_shell_argument(value: &str) -> Option<String> {
+    let value = value.trim();
+    let Some(inner) = value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+    else {
+        return (!value.is_empty()).then(|| value.to_owned());
+    };
+    let mut unquoted = String::new();
+    let mut rest = inner;
+    while let Some(position) = rest.find("'\\''") {
+        unquoted.push_str(&rest[..position]);
+        unquoted.push('\'');
+        rest = &rest[position + 4..];
+    }
+    unquoted.push_str(rest);
+    Some(unquoted)
+}
+
+/// ghis writes absolute paths for both the helper binary and its config. A
+/// repository copied to another machine keeps those strings in `.git/config`
+/// while the targets no longer exist; Git then fails at the credential stage
+/// without saying which binding is stale. Report it here, where the repair
+/// (`ghis use`) is known.
+fn inspect_helper_targets(entries: &[ConfigEntry], visible: &[bool], findings: &mut Vec<Finding>) {
+    let mut reported = std::collections::BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if !visible[index] || !is_credential_helper(&entry.key) {
+            continue;
+        }
+        let Some(targets) = parse_ghis_helper(&entry.value) else {
+            continue;
+        };
+        let mut missing = Vec::new();
+        if targets.program.is_absolute() && !program_is_usable(&targets.program) {
+            missing.push(format!("可执行文件 {}", targets.program.display()));
+        }
+        if targets.config.is_absolute() && !targets.config.is_file() {
+            missing.push(format!("配置文件 {}", targets.config.display()));
+        }
+        if missing.is_empty() {
+            continue;
+        }
+        let missing = missing.join("；");
+        if !reported.insert((entry.key.to_ascii_lowercase(), missing.clone())) {
+            continue;
+        }
+        findings.push(
+            Finding::new(
+                Layer::Ownership,
+                DiagnosticCode::HelperTarget,
+                Severity::Error,
+                "仓库绑定的凭据助手仍指向旧机器的路径；HTTPS 凭据查找会失败",
+            )
+            .source(format!("{}:{}", entry.scope, entry.origin))
+            .key(redact_key(&entry.key))
+            .value(missing)
+            .suggestion(
+                "在本机重新运行 `ghis use <profile>` 重新绑定；不再使用该仓库时运行 `ghis unbind`",
+            )
+            .repair(RepairAction::manual("ghis use <profile>")),
+        );
+    }
+}
+
+#[cfg(unix)]
+fn program_is_usable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn program_is_usable(path: &Path) -> bool {
+    path.is_file()
 }
 
 fn is_credential_helper(key: &str) -> bool {
@@ -1319,6 +1410,24 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(path)
+            .expect("test file metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("test file permissions");
+    }
+
+    fn helper_for(binary: &Path, config: &Path) -> String {
+        format!(
+            "!'{}' --config '{}' credential-helper",
+            binary.display(),
+            config.display()
+        )
+    }
+
     #[test]
     fn reports_effective_identity_mismatch_as_error() {
         let temp = tempfile::tempdir().expect("temporary directory");
@@ -1516,7 +1625,14 @@ mod tests {
     #[test]
     fn a_later_reset_shadows_earlier_foreign_helpers() {
         let temp = tempfile::tempdir().expect("temporary directory");
-        let helper = "!'/usr/bin/ghis' --config '/tmp/ghis.toml' credential-helper";
+        let binary = temp.path().join("bin/ghis");
+        let config = temp.path().join("ghis.toml");
+        std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directory");
+        std::fs::write(&binary, "").expect("binary");
+        #[cfg(unix)]
+        make_executable(&binary);
+        std::fs::write(&config, "").expect("config");
+        let helper = helper_for(&binary, &config);
         let report = scan_entries(
             &[
                 entry(
@@ -1541,7 +1657,7 @@ mod tests {
                     "worktree",
                     "file:.git/config.worktree",
                     "credential.https://github.com.helper",
-                    helper,
+                    &helper,
                 ),
                 entry(
                     "command",
@@ -1553,7 +1669,7 @@ mod tests {
                     "command",
                     "command line:",
                     "credential.https://github.com.helper",
-                    helper,
+                    &helper,
                 ),
             ],
             &paths(&temp),
@@ -1564,6 +1680,86 @@ mod tests {
         // the helper ghis itself wrote; the wrapper's command-line duplicate is
         // invisible.
         assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn a_bound_helper_with_existing_targets_is_not_reported() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let binary = temp.path().join("bin/ghis");
+        let config = temp.path().join("ghis.toml");
+        std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directory");
+        std::fs::write(&binary, "").expect("binary");
+        #[cfg(unix)]
+        make_executable(&binary);
+        std::fs::write(&config, "").expect("config");
+        let helper = helper_for(&binary, &config);
+        let report = scan_entries(
+            &[entry(
+                "local",
+                "file:.git/config",
+                "credential.https://github.com.helper",
+                &helper,
+            )],
+            &paths(&temp),
+            Some(&profile()),
+            None,
+        );
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn reports_a_bound_helper_copied_from_another_machine() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let binary = temp.path().join("old/bin/ghis");
+        let config = temp.path().join("old/config.toml");
+        let helper = helper_for(&binary, &config);
+        let report = scan_entries(
+            &[entry(
+                "local",
+                "file:.git/config",
+                "credential.https://github.com.helper",
+                &helper,
+            )],
+            &paths(&temp),
+            Some(&profile()),
+            None,
+        );
+        assert_eq!(report.errors, 1, "{:?}", report.findings);
+        let finding = &report.findings[0];
+        assert_eq!(finding.layer, Layer::Ownership);
+        assert_eq!(finding.code, DiagnosticCode::HelperTarget);
+        assert!(finding.value.contains("可执行文件"), "{finding:?}");
+        assert!(finding.value.contains("配置文件"), "{finding:?}");
+        assert_eq!(
+            finding.repair.as_ref().expect("repair").kind,
+            RepairKind::Manual
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_a_bound_helper_whose_binary_is_not_executable() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let binary = temp.path().join("bin/ghis");
+        let config = temp.path().join("ghis.toml");
+        std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directory");
+        std::fs::write(&binary, "").expect("binary");
+        std::fs::write(&config, "").expect("config");
+        let helper = helper_for(&binary, &config);
+        let report = scan_entries(
+            &[entry(
+                "local",
+                "file:.git/config",
+                "credential.https://github.com.helper",
+                &helper,
+            )],
+            &paths(&temp),
+            Some(&profile()),
+            None,
+        );
+        assert_eq!(report.errors, 1, "{:?}", report.findings);
+        assert!(report.findings[0].value.contains("可执行文件"));
+        assert!(!report.findings[0].value.contains("配置文件"));
     }
 
     #[test]
@@ -1632,6 +1828,14 @@ mod tests {
     #[test]
     fn does_not_silently_hide_an_unrelated_helper_with_ghis_words() {
         let temp = tempfile::tempdir().expect("temporary directory");
+        let binary = temp.path().join("bin/ghis");
+        let config = temp.path().join("ghis.toml");
+        std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directory");
+        std::fs::write(&binary, "").expect("binary");
+        #[cfg(unix)]
+        make_executable(&binary);
+        std::fs::write(&config, "").expect("config");
+        let helper = helper_for(&binary, &config);
         let report = scan_entries(
             &[
                 entry(
@@ -1644,7 +1848,7 @@ mod tests {
                     "worktree",
                     "file:.git/config.worktree",
                     "credential.https://github.com.helper",
-                    "!'/usr/bin/ghis' --config '/tmp/ghis.toml' credential-helper",
+                    &helper,
                 ),
             ],
             &paths(&temp),

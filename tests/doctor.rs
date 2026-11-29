@@ -50,15 +50,21 @@ fn doctor_text_and_json_distinguish_repository_installed_and_loaded_shell_states
         temp.path(),
         &["init", "-q", repository.to_str().expect("UTF-8 path")],
     );
+    let helper = format!(
+        "!'{}' --config '{}' credential-helper",
+        fake_bin.join("ghis").display(),
+        config_file.display()
+    );
     git_ok(
         &repository,
         &[
             "config",
             "--local",
             "credential.https://github.com.helper",
-            "!'/usr/bin/ghis' --config '/tmp/ghis.toml' credential-helper",
+            helper.as_str(),
         ],
     );
+    executable(&fake_bin.join("ghis"), "#!/bin/sh\nexit 1\n");
     executable(
         &fake_bin.join("gh"),
         r#"#!/bin/sh
