@@ -107,6 +107,8 @@ ghis status
 GHIS Profile: personal
 ```
 
+如果仓库尚未解析到 Profile，`ghis status` 会显示 `当前 Profile：未解析`，并在下一行列出 Git 当前实际沿用的 author/committer 身份；经 wrapper 运行的敏感 Git 操作也会给出同样的提示。这不会改变 `unresolved` 的 warn/fail 策略。
+
 `GHIS Profile` 提示只在对应输出流连接终端时显示；脚本、管道和重定向中会自动静默，便于机器解析。
 
 之后继续使用原来的命令：

@@ -116,6 +116,20 @@ impl EffectiveIdentities {
                 && self.committer.email == expected.email,
         }
     }
+
+    /// Compact display of the author/committer pair for diagnostics output.
+    pub fn display(&self) -> String {
+        let author = &self.author;
+        let committer = &self.committer;
+        if author.name == committer.name && author.email == committer.email {
+            format!("{} <{}>", author.name, author.email)
+        } else {
+            format!(
+                "作者 {} <{}>；提交者 {} <{}>",
+                author.name, author.email, committer.name, committer.email
+            )
+        }
+    }
 }
 
 /// Read the identity Git will actually use, including environment and `-c`
@@ -708,6 +722,28 @@ mod tests {
         assert!(output.status.success());
         let repository = crate::repo::discover(directory.path()).unwrap();
         (directory, repository)
+    }
+
+    #[test]
+    fn displays_matching_and_diverging_identity_pairs() {
+        let identity = |name: &str, email: &str| GitIdentity {
+            name: name.into(),
+            email: email.into(),
+            raw: String::new(),
+        };
+        let same = EffectiveIdentities {
+            author: identity("Test Author", "author@example.test"),
+            committer: identity("Test Author", "author@example.test"),
+        };
+        assert_eq!(same.display(), "Test Author <author@example.test>");
+        let diverging = EffectiveIdentities {
+            author: identity("Test Author", "author@example.test"),
+            committer: identity("Test Committer", "committer@example.test"),
+        };
+        assert_eq!(
+            diverging.display(),
+            "作者 Test Author <author@example.test>；提交者 Test Committer <committer@example.test>"
+        );
     }
 
     #[test]

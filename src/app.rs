@@ -287,13 +287,16 @@ impl AppContext {
             inspect_identities,
             url_target.is_some(),
             repository.as_ref(),
-            &profile,
         ) {
-            (true, false, Some(repository), Some(profile)) => {
+            (true, false, Some(repository)) => {
+                // Read the identity even without a resolved Profile: this is
+                // the identity Git will actually use when ghis only warns and
+                // continues, and the status output must not claim otherwise.
                 let overrides = resolution
                     .profile
                     .as_deref()
-                    .map(|id| identity_overrides(&paths, id, profile, binding.is_some()))
+                    .zip(profile.as_ref())
+                    .map(|(id, profile)| identity_overrides(&paths, id, profile, binding.is_some()))
                     .unwrap_or_default();
                 git::effective_identities(repository, &overrides).ok()
             }
@@ -322,8 +325,29 @@ impl AppContext {
                 Some(description) => format!("当前 Profile：{id}\n  {description}"),
                 None => format!("当前 Profile：{id}"),
             },
-            _ => "当前 Profile：未解析".into(),
+            _ => match self.identities.as_ref() {
+                Some(identities) => format!(
+                    "当前 Profile：未解析\n  沿用 Git 现有身份：{}",
+                    identities.display()
+                ),
+                None => "当前 Profile：未解析".into(),
+            },
         }
+    }
+
+    /// Report the identity Git will use when no Profile is resolved. The
+    /// default policy warns and continues, so the operator must be able to see
+    /// which name and email that actually is.
+    pub fn unresolved_identity_notice(&self) -> Option<String> {
+        if self.profile.is_some() {
+            return None;
+        }
+        self.identities.as_ref().map(|identities| {
+            format!(
+                "未解析 Profile，沿用 Git 现有配置：{}",
+                identities.display()
+            )
+        })
     }
 
     /// Keep automatic wrapper output compact. Detailed identity information is
@@ -1234,10 +1258,13 @@ where
     } else if !ctx.warnings.is_empty() {
         eprintln!("ghis: {}", ctx.warnings.join("；"));
     }
-    if operation.is_sensitive()
-        && let Some(warning) = stale_credential_helper_warning(&ctx)?
-    {
-        eprintln!("ghis: {warning}");
+    if operation.is_sensitive() {
+        if let Some(notice) = ctx.unresolved_identity_notice() {
+            eprintln!("ghis: {notice}");
+        }
+        if let Some(warning) = stale_credential_helper_warning(&ctx)? {
+            eprintln!("ghis: {warning}");
+        }
     }
     let banner =
         should_display_identity_banner(&ctx, operation.is_sensitive(), io::stderr().is_terminal());
@@ -4149,6 +4176,33 @@ mod tests {
             identities: None,
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn unresolved_status_shows_the_ambient_identity() {
+        let mut ctx = test_context(config::DisplayIdentity::SensitiveCommands);
+        ctx.profile = None;
+        ctx.resolution.profile = None;
+        ctx.identities = Some(git::EffectiveIdentities {
+            author: git_identity("Ambient", "ambient@example.test"),
+            committer: git_identity("Ambient", "ambient@example.test"),
+        });
+        let summary = ctx.status_summary();
+        assert!(summary.contains("未解析"), "{summary}");
+        assert!(
+            summary.contains("Ambient <ambient@example.test>"),
+            "{summary}"
+        );
+        assert_eq!(
+            ctx.unresolved_identity_notice().as_deref(),
+            Some("未解析 Profile，沿用 Git 现有配置：Ambient <ambient@example.test>")
+        );
+    }
+
+    #[test]
+    fn a_resolved_profile_has_no_unresolved_identity_notice() {
+        let ctx = test_context(config::DisplayIdentity::SensitiveCommands);
+        assert!(ctx.unresolved_identity_notice().is_none());
     }
 
     #[test]
