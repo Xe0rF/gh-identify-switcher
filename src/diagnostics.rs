@@ -887,7 +887,7 @@ fn effective_credential_helpers(entries: &[ConfigEntry]) -> Vec<bool> {
 /// "ghis credential-helper".
 fn parse_ghis_helper(value: &str) -> Option<git::CredentialHelperTargets> {
     let targets = git::credential_helper_targets(value)?;
-    (targets.program.file_name().and_then(|name| name.to_str()) == Some("ghis")).then_some(targets)
+    git::is_ghis_program(&targets.program).then_some(targets)
 }
 
 fn is_ghis_helper(value: &str) -> bool {

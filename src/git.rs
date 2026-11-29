@@ -605,6 +605,25 @@ pub fn credential_helper_targets(value: &str) -> Option<CredentialHelperTargets>
     })
 }
 
+/// Whether a path names the ghis executable: `ghis` on Unix and `ghis.exe`
+/// (case-insensitive) on Windows.
+pub fn is_ghis_program(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name == "ghis" {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case("ghis.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Whether the managed helper's program can still be executed on this machine.
 /// A repository copied from another machine keeps the old absolute path; this
 /// check turns that state into a repair prompt instead of an opaque Git
@@ -744,6 +763,28 @@ mod tests {
             diverging.display(),
             "作者 Test Author <author@example.test>；提交者 Test Committer <committer@example.test>"
         );
+    }
+
+    #[test]
+    fn recognizes_ghis_program_names() {
+        assert!(is_ghis_program(Path::new("/opt/ghis")));
+        assert!(is_ghis_program(Path::new("/opt/bin/../ghis")));
+        assert!(!is_ghis_program(Path::new("/opt/ghis-helper")));
+        #[cfg(windows)]
+        {
+            assert!(is_ghis_program(Path::new(r"C:\tools\ghis.exe")));
+            assert!(is_ghis_program(Path::new(r"C:\tools\GHIS.EXE")));
+        }
+    }
+
+    #[test]
+    fn parses_paths_with_spaces() {
+        let targets = credential_helper_targets(
+            "!'/opt/my tools/ghis' --config '/home/alice/My Config/ghis.toml' credential-helper",
+        )
+        .expect("managed helper");
+        assert_eq!(targets.program, Path::new("/opt/my tools/ghis"));
+        assert_eq!(targets.config, Path::new("/home/alice/My Config/ghis.toml"));
     }
 
     #[test]

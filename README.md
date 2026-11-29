@@ -4,7 +4,7 @@
 
 默认使用 HTTPS。ghis 不调用 `gh auth switch`，不保存 GitHub token，不改写 remote，也不修改全局 `user.name` 或 `user.email`。
 
-已选中 Profile 但凭据或签名策略无法确认时，操作会停止，不会静默切换账号。未解析出 Profile 时默认按 `behavior.unresolved` 处理：`warn_and_continue`（默认）警告后交给 Git 现有配置，`fail` 才停止。Profile 可以把凭据交给 ghis 管理，也可以声明由用户自己负责。完整边界见 [Wiki：安全边界](https://github.com/Xe0rF/ghis/wiki/Security-Boundaries)。
+已选中 Profile 但凭据或签名策略无法确认时，操作会停止，不会静默切换账号。未解析出 Profile 时默认按 `behavior.unresolved` 处理：`warn-and-continue`（默认）警告后交给 Git 现有配置，`fail` 才停止。Profile 可以把凭据交给 ghis 管理，也可以声明由用户自己负责。完整边界见 [Wiki：安全边界](https://github.com/Xe0rF/ghis/wiki/Security-Boundaries)。
 
 ## 凭据模式
 
@@ -107,7 +107,7 @@ ghis status
 GHIS Profile: personal
 ```
 
-如果仓库尚未解析到 Profile，`ghis status` 会显示 `当前 Profile：未解析`，并在下一行列出 Git 当前实际沿用的 author/committer 身份；经 wrapper 运行的敏感 Git 操作也会给出同样的提示。这不会改变 `unresolved` 的 warn/fail 策略。
+如果仓库尚未解析到 Profile，`ghis status` 会显示 `当前 Profile：未解析`，并在下一行列出按当前 Git 配置解析出的 author/committer；经 wrapper 运行的敏感 Git 操作也会给出同样的提示。这是执行前的预览，不包含本次命令的 `-c` 或 `--author` 覆盖，也不会改变 `unresolved` 的 warn/fail 策略。
 
 `GHIS Profile` 提示只在对应输出流连接终端时显示；脚本、管道和重定向中会自动静默，便于机器解析。
 

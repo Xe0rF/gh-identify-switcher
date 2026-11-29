@@ -596,6 +596,67 @@ fn check_redacted_json_preserves_operation_summary_and_repairs_but_hides_config_
 }
 
 #[test]
+fn check_does_not_block_a_local_commit_on_a_stale_https_helper() {
+    let temp = tempfile::tempdir().expect("temporary directory");
+    write_default_profile(&temp);
+    let repository = temp.path().join("repo-check-stale-helper");
+    fs::create_dir_all(&repository).expect("repository");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repository)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&repository)
+            .args([
+                "config",
+                "--local",
+                "credential.https://github.com.helper",
+                "!'/nonexistent-machine/bin/ghis' --config '/nonexistent-machine/ghis.toml' credential-helper",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut command = isolated_ghis_command();
+    command
+        .current_dir(&repository)
+        .args(["check", "--operation", "git", "--json", "--", "commit"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    for (key, value) in xdg_environment(&temp) {
+        command.env(key, value);
+    }
+    for key in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ] {
+        command.env_remove(key);
+    }
+    let output = command.output().expect("run check");
+    assert!(
+        output.status.success(),
+        "check must not fail on an HTTPS-only helper for a local commit: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["findings"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["code"] != "helper_target")
+    );
+}
+
+#[test]
 fn prompt_is_compact_read_only_and_preserves_resolution_precedence() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let repository = temp.path().join("repository");

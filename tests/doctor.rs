@@ -181,6 +181,73 @@ fi
 }
 
 #[test]
+fn doctor_reports_a_helper_copied_from_another_machine_and_still_exits_zero() {
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let repository = temp.path().join("repo");
+    let home = temp.path().join("home");
+    let config_home = temp.path().join("config");
+    let cache_home = temp.path().join("cache");
+    let state_home = temp.path().join("state");
+    let config_file = config_home.join("ghis/config.toml");
+    fs::create_dir_all(&home).expect("home");
+    fs::create_dir_all(config_file.parent().expect("config parent")).expect("config directory");
+    fs::write(&config_file, "version = 1\n").expect("ghis config");
+    git_ok(
+        temp.path(),
+        &["init", "-q", repository.to_str().expect("UTF-8 path")],
+    );
+    git_ok(
+        &repository,
+        &[
+            "config",
+            "--local",
+            "credential.https://github.com.helper",
+            "!'/nonexistent-machine/bin/ghis' --config '/nonexistent-machine/ghis.toml' credential-helper",
+        ],
+    );
+
+    let output = AssertCommand::cargo_bin("ghis")
+        .expect("ghis binary")
+        .args([
+            "--config",
+            config_file.to_str().expect("UTF-8 config"),
+            "doctor",
+            "--json",
+        ])
+        .current_dir(&repository)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .env("XDG_STATE_HOME", &state_home)
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GHIS_PROFILE")
+        .env_remove("GHIS_BYPASS")
+        .env_remove("SSH_AUTH_SOCK")
+        .output()
+        .expect("run doctor");
+
+    // doctor is a report, not a gate: findings must not change its exit code.
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).expect("doctor JSON");
+    let findings = report["findings"]["findings"]
+        .as_array()
+        .expect("findings array");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["code"] == "helper_target"),
+        "expected helper_target finding: {report}"
+    );
+    assert!(
+        findings.iter().any(|finding| finding["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("nonexistent-machine"))),
+        "expected the missing target to be named: {report}"
+    );
+}
+
+#[test]
 fn doctor_checks_credential_agent_key_and_signing_program_without_leaking_token() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let fake_bin = temp.path().join("bin");

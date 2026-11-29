@@ -55,7 +55,7 @@ cargo deny check            # 检查许可证、来源和重复依赖
 
 Profile 片段同时写入 `[user]`、`[author]`、`[committer]` 的 name/email。Git 中 `author.*`/`committer.*` 优先于 `user.*`，因此局部或 include 进来的 `user.email` 不能在已绑定仓库中覆盖 Profile。
 
-未解析 Profile 时，`status_summary` 与敏感操作的提示会显示 Git 当前实际沿用的 author/committer；这只是可见性输出，不改变 `unresolved` 的 warn/fail 策略。
+未解析 Profile 时，`status_summary` 与敏感操作的提示会显示按当前 Git 配置解析出的 author/committer；这是执行前预览，不包含本次命令的 `-c` 或 `--author` 覆盖，也不改变 `unresolved` 的 warn/fail 策略。
 
 `doctor` 保持只读，按绝对归属判定：任何不在 ghis 片段或基线内、且命中身份/签名/凭据键目录的条目都算外部来源，即使值与当前 Profile 相同。它还会验证 ghis 写入的 credential helper 所指向的可执行文件与配置文件仍然存在；跨机器复制仓库时这些绝对路径会失效，检查会在「ghis 状态」层报错并提示重新绑定。修复建议只输出手动命令；环境变量只报名字不读值，SSH 差异只报键名不报值。
 

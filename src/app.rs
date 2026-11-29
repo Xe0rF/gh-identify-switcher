@@ -327,7 +327,7 @@ impl AppContext {
             },
             _ => match self.identities.as_ref() {
                 Some(identities) => format!(
-                    "当前 Profile：未解析\n  沿用 Git 现有身份：{}",
+                    "当前 Profile：未解析\n  按当前 Git 配置解析出的身份：{}",
                     identities.display()
                 ),
                 None => "当前 Profile：未解析".into(),
@@ -344,7 +344,7 @@ impl AppContext {
         }
         self.identities.as_ref().map(|identities| {
             format!(
-                "未解析 Profile，沿用 Git 现有配置：{}",
+                "未解析 Profile，按当前 Git 配置解析出的身份：{}",
                 identities.display()
             )
         })
@@ -394,7 +394,7 @@ impl AppContext {
                 "显式指定的 Profile 不存在；为防止用错身份，已停止操作".into(),
             )),
             ResolutionSource::InvalidRepositoryBinding => Err(AppError::Message(
-                "仓库绑定的 Profile 已不存在；请先运行 `ghis unbind` 或重新绑定".into(),
+                "仓库绑定的 Profile 已不存在；请运行 `ghis use <profile>` 重新绑定，或运行 `ghis unbind` 解除绑定".into(),
             )),
             _ => Ok(()),
         }
@@ -1262,8 +1262,11 @@ where
         if let Some(notice) = ctx.unresolved_identity_notice() {
             eprintln!("ghis: {notice}");
         }
-        if let Some(warning) = stale_credential_helper_warning(&ctx)? {
-            eprintln!("ghis: {warning}");
+        if let Some(warning) = stale_credential_helper_warning(&ctx) {
+            eprintln!(
+                "ghis: {}",
+                crate::diagnostics::sanitize_display_text(&warning)
+            );
         }
     }
     let banner =
@@ -3056,11 +3059,7 @@ fn is_managed_credential_helper(value: &str) -> bool {
     if targets.program == Path::new(&binary) {
         return true;
     }
-    targets
-        .program
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| name == "ghis")
+    git::is_ghis_program(&targets.program)
 }
 
 /// Warn when a repository binding still points at a helper program or config
@@ -3070,18 +3069,21 @@ fn is_managed_credential_helper(value: &str) -> bool {
 /// repository copied to a machine without that Profile would otherwise fail
 /// inside Git with no ghis context.  This runs before a sensitive Git
 /// operation and names the stale path and the repair command.
-fn stale_credential_helper_warning(ctx: &AppContext) -> Result<Option<String>> {
-    let Some(repository) = ctx.repository.as_ref() else {
-        return Ok(None);
-    };
-    let keys = repo::local_config_keys_matching(repository, r"^credential\.https://.*\.helper$")?;
+fn stale_credential_helper_warning(ctx: &AppContext) -> Option<String> {
+    let repository = ctx.repository.as_ref()?;
+    let keys =
+        repo::local_config_keys_matching(repository, r"^credential\.https://.*\.helper$").ok()?;
     for key in keys {
-        let values = repo::local_config_values(repository, &key)?;
+        let Ok(values) = repo::local_config_values(repository, &key) else {
+            // The warning exists to explain a later Git failure; it must not
+            // become a new reason for the forwarded command to fail.
+            continue;
+        };
         if let Some(warning) = stale_helper_warning(&values) {
-            return Ok(Some(warning));
+            return Some(warning);
         }
     }
-    Ok(None)
+    None
 }
 
 fn stale_helper_warning(values: &[String]) -> Option<String> {
@@ -3101,8 +3103,8 @@ fn stale_helper_warning(values: &[String]) -> Option<String> {
         }
         if !missing.is_empty() {
             return Some(format!(
-                "仓库绑定的 credential helper 指向不存在的 {}；如果仓库是从其他机器复制来的，请运行 `ghis use <profile>` 重新绑定，或运行 `ghis unbind` 解除绑定",
-                missing.join("和")
+                "仓库绑定的 credential helper 指向不存在的目标：{}；如果仓库是从其他机器复制来的，请运行 `ghis use <profile>` 重新绑定，或运行 `ghis unbind` 解除绑定",
+                missing.join("；")
             ));
         }
     }
@@ -4195,7 +4197,7 @@ mod tests {
         );
         assert_eq!(
             ctx.unresolved_identity_notice().as_deref(),
-            Some("未解析 Profile，沿用 Git 现有配置：Ambient <ambient@example.test>")
+            Some("未解析 Profile，按当前 Git 配置解析出的身份：Ambient <ambient@example.test>")
         );
     }
 
@@ -4217,7 +4219,10 @@ mod tests {
         );
         assert!(stale_helper_warning(&["store".into()]).is_none());
         let warning = stale_helper_warning(&[String::new(), helper]).expect("warning");
-        assert!(warning.contains("可执行文件"), "{warning}");
+        assert!(
+            warning.contains("指向不存在的目标：可执行文件"),
+            "{warning}"
+        );
         assert!(warning.contains("配置文件"), "{warning}");
         assert!(warning.contains("ghis use <profile>"), "{warning}");
     }
