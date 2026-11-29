@@ -51,7 +51,7 @@ cargo deny check            # 检查许可证、来源和重复依赖
 
 ### 全局 Git 基线与身份判定
 
-`ghis gitconfig setup` 只向用户全局 Git 配置增加一条指向 `ConfigPaths.config_dir/global.gitconfig` 的 `include.path`。生成文件只含 `[user] useConfigOnly = true`，使未绑定 Profile 的仓库停止提交而不是自动推断身份。ghis 只拥有这一条 include 和这个文件：不得删除、改写或迁移用户已有的任何全局条目；`uninstall` 用 `--fixed-value --unset-all` 只移除自己的路径。
+`ghis gitconfig setup` 只向用户全局 Git 配置增加一条指向 `ConfigPaths.config_dir/global.gitconfig` 的 `include.path`。生成文件只含 `[user] useConfigOnly = true`，使未绑定 Profile 的仓库在找不到显式身份时停止提交，而不是让 Git 自动推断；全局显式写入的 `user.name`/`user.email` 仍会生效。ghis 只拥有这一条 include 和这个文件：不得删除、改写或迁移用户已有的任何全局条目；`uninstall` 用 `--fixed-value --unset-all` 只移除自己的路径。
 
 Profile 片段同时写入 `[user]`、`[author]`、`[committer]` 的 name/email。Git 中 `author.*`/`committer.*` 优先于 `user.*`，因此局部或 include 进来的 `user.email` 不能在已绑定仓库中覆盖 Profile。
 

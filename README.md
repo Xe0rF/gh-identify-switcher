@@ -4,7 +4,7 @@
 
 默认使用 HTTPS。ghis 不调用 `gh auth switch`，不保存 GitHub token，不改写 remote，也不修改全局 `user.name` 或 `user.email`。
 
-身份、凭据或签名策略无法确认时，操作会停止，不会静默切换账号。Profile 可以把凭据交给 ghis 管理，也可以声明由用户自己负责。完整边界见 [Wiki：安全边界](https://github.com/Xe0rF/ghis/wiki/Security-Boundaries)。
+已选中 Profile 但凭据或签名策略无法确认时，操作会停止，不会静默切换账号。未解析出 Profile 时默认按 `behavior.unresolved` 处理：`warn_and_continue`（默认）警告后交给 Git 现有配置，`fail` 才停止。Profile 可以把凭据交给 ghis 管理，也可以声明由用户自己负责。完整边界见 [Wiki：安全边界](https://github.com/Xe0rF/ghis/wiki/Security-Boundaries)。
 
 ## 凭据模式
 
