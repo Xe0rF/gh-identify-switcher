@@ -47,6 +47,8 @@ cargo deny check            # 检查许可证、来源和重复依赖
 - `none` 与 `command` 都要在任何解析或联网失败时停止，不得回退到终端提示或另一个账号。`none` 的差别只在于它根本不解析凭据。
 - `behavior.credential_routing` 默认 `per-host`：`ghis git` 只在运行时以 `-c` 为“全配置中仅有一个 Profile 且该 Profile 由 ghis 应答（manage/command）”的其他主机注入空值重置和完全相同的助手字符串。当前 Profile 的主机、多 Profile 主机与 `none` 主机不注入，也不写入仓库配置。路由在 credential helper 内按请求主机完成，主 Profile 的主机不得回退到路由，任何失败一律 `quit`。
 
+`ghis git` 在敏感操作前还会检查仓库本地 ghis helper 的目标是否存在：失效时只输出警告，不阻止执行，因为 SSH remote 或已有缓存仍可能完成操作；修复仍由 `ghis use` 或 `ghis unbind` 完成。
+
 ### 全局 Git 基线与身份判定
 
 `ghis gitconfig setup` 只向用户全局 Git 配置增加一条指向 `ConfigPaths.config_dir/global.gitconfig` 的 `include.path`。生成文件只含 `[user] useConfigOnly = true`，使未绑定 Profile 的仓库停止提交而不是自动推断身份。ghis 只拥有这一条 include 和这个文件：不得删除、改写或迁移用户已有的任何全局条目；`uninstall` 用 `--fixed-value --unset-all` 只移除自己的路径。

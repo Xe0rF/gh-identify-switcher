@@ -8,7 +8,7 @@ use crate::signing;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Report unknown ghis configuration keys for doctor-style diagnostics.
 ///
@@ -882,61 +882,16 @@ fn effective_credential_helpers(entries: &[ConfigEntry]) -> Vec<bool> {
     visible
 }
 
-/// Parsed targets of the managed helper command.
-struct GhisHelperTargets {
-    program: PathBuf,
-    config: PathBuf,
-}
-
 /// Recognize only the command shape ghis writes for its managed helper. A
 /// loose substring check could hide an unrelated helper containing the words
 /// "ghis credential-helper".
-fn parse_ghis_helper(value: &str) -> Option<GhisHelperTargets> {
-    let command = value.trim().strip_prefix('!')?;
-    let (program, arguments) = command.split_once(" --config ")?;
-    let config_argument = arguments.strip_suffix(" credential-helper")?;
-    if config_argument.trim().is_empty() {
-        return None;
-    }
-    let program = unquote_shell_argument(program.trim())?;
-    let config = unquote_shell_argument(config_argument.trim())?;
-    if Path::new(&program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        != Some("ghis")
-    {
-        return None;
-    }
-    Some(GhisHelperTargets {
-        program: PathBuf::from(program),
-        config: PathBuf::from(config),
-    })
+fn parse_ghis_helper(value: &str) -> Option<git::CredentialHelperTargets> {
+    let targets = git::credential_helper_targets(value)?;
+    (targets.program.file_name().and_then(|name| name.to_str()) == Some("ghis")).then_some(targets)
 }
 
 fn is_ghis_helper(value: &str) -> bool {
     parse_ghis_helper(value).is_some()
-}
-
-/// Reverse the single-quote form written by `git::shell_quote`. Values without
-/// surrounding quotes are returned as-is: the writer always quotes, but a
-/// hand-written equivalent should not become unparseable.
-fn unquote_shell_argument(value: &str) -> Option<String> {
-    let value = value.trim();
-    let Some(inner) = value
-        .strip_prefix('\'')
-        .and_then(|value| value.strip_suffix('\''))
-    else {
-        return (!value.is_empty()).then(|| value.to_owned());
-    };
-    let mut unquoted = String::new();
-    let mut rest = inner;
-    while let Some(position) = rest.find("'\\''") {
-        unquoted.push_str(&rest[..position]);
-        unquoted.push('\'');
-        rest = &rest[position + 4..];
-    }
-    unquoted.push_str(rest);
-    Some(unquoted)
 }
 
 /// ghis writes absolute paths for both the helper binary and its config. A
@@ -954,7 +909,7 @@ fn inspect_helper_targets(entries: &[ConfigEntry], visible: &[bool], findings: &
             continue;
         };
         let mut missing = Vec::new();
-        if targets.program.is_absolute() && !program_is_usable(&targets.program) {
+        if !git::credential_helper_program_is_usable(&targets.program) {
             missing.push(format!("可执行文件 {}", targets.program.display()));
         }
         if targets.config.is_absolute() && !targets.config.is_file() {
@@ -983,19 +938,6 @@ fn inspect_helper_targets(entries: &[ConfigEntry], visible: &[bool], findings: &
             .repair(RepairAction::manual("ghis use <profile>")),
         );
     }
-}
-
-#[cfg(unix)]
-fn program_is_usable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn program_is_usable(path: &Path) -> bool {
-    path.is_file()
 }
 
 fn is_credential_helper(key: &str) -> bool {

@@ -564,6 +564,76 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Parsed targets of the command ghis writes for its managed credential
+/// helper: `!<program> --config <config> credential-helper`.
+///
+/// Ownership checks and runtime diagnostics share this parser so they agree on
+/// what counts as a managed helper and on the exact paths it will execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialHelperTargets {
+    pub program: PathBuf,
+    pub config: PathBuf,
+}
+
+/// Parse the managed helper shape without deciding whether the program is
+/// ghis. Callers add their own ownership rule (the file name, or the current
+/// executable path).
+pub fn credential_helper_targets(value: &str) -> Option<CredentialHelperTargets> {
+    let command = value.trim().strip_prefix('!')?;
+    let (program, arguments) = command.split_once(" --config ")?;
+    let config_argument = arguments.strip_suffix(" credential-helper")?;
+    if config_argument.trim().is_empty() {
+        return None;
+    }
+    Some(CredentialHelperTargets {
+        program: PathBuf::from(unquote_shell_argument(program.trim())?),
+        config: PathBuf::from(unquote_shell_argument(config_argument.trim())?),
+    })
+}
+
+/// Whether the managed helper's program can still be executed on this machine.
+/// A repository copied from another machine keeps the old absolute path; this
+/// check turns that state into a repair prompt instead of an opaque Git
+/// credential failure. Relative paths are left alone because their resolution
+/// depends on Git's own working directory.
+pub fn credential_helper_program_is_usable(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Reverse the single-quote form written by `shell_quote`. Values without
+/// surrounding quotes are returned as-is.
+fn unquote_shell_argument(value: &str) -> Option<String> {
+    let value = value.trim();
+    let Some(inner) = value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+    else {
+        return (!value.is_empty()).then(|| value.to_owned());
+    };
+    let mut unquoted = String::new();
+    let mut rest = inner;
+    while let Some(position) = rest.find("'\\''") {
+        unquoted.push_str(&rest[..position]);
+        unquoted.push('\'');
+        rest = &rest[position + 4..];
+    }
+    unquoted.push_str(rest);
+    Some(unquoted)
+}
+
 /// Canonical form of a network host, used for every host comparison in ghis.
 ///
 /// Forge-agnostic on purpose: profiles may target any host, so this must not
@@ -638,6 +708,32 @@ mod tests {
         assert!(output.status.success());
         let repository = crate::repo::discover(directory.path()).unwrap();
         (directory, repository)
+    }
+
+    #[test]
+    fn parses_managed_helper_targets_and_rejects_other_shapes() {
+        let targets = credential_helper_targets(
+            "!'/opt/ghis' --config '/home/alice/.config/ghis/config.toml' credential-helper",
+        )
+        .expect("managed helper");
+        assert_eq!(targets.program, Path::new("/opt/ghis"));
+        assert_eq!(
+            targets.config,
+            Path::new("/home/alice/.config/ghis/config.toml")
+        );
+
+        assert!(credential_helper_targets("!gh auth git-credential").is_none());
+        assert!(credential_helper_targets("!'/opt/ghis' --config  credential-helper").is_none());
+    }
+
+    #[test]
+    fn unquotes_shell_quote_escaped_apostrophes() {
+        let quoted = shell_quote("/home/alice/O'Brien/ghis");
+        let targets = credential_helper_targets(&format!(
+            "!{quoted} --config '/tmp/config' credential-helper"
+        ))
+        .expect("managed helper");
+        assert_eq!(targets.program, Path::new("/home/alice/O'Brien/ghis"));
     }
 
     #[test]

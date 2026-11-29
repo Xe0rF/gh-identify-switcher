@@ -1234,6 +1234,11 @@ where
     } else if !ctx.warnings.is_empty() {
         eprintln!("ghis: {}", ctx.warnings.join("；"));
     }
+    if operation.is_sensitive()
+        && let Some(warning) = stale_credential_helper_warning(&ctx)?
+    {
+        eprintln!("ghis: {warning}");
+    }
     let banner =
         should_display_identity_banner(&ctx, operation.is_sensitive(), io::stderr().is_terminal());
     let identity_override = identity_override_warning(&ctx, args, &operation);
@@ -3017,29 +3022,64 @@ fn remove_managed_helper_entries(values: &[String]) -> Option<Vec<String>> {
 }
 
 fn is_managed_credential_helper(value: &str) -> bool {
-    let Some((quoted_program, arguments)) = value
-        .strip_prefix('!')
-        .and_then(|command| command.split_once(" --config "))
-    else {
+    let Some(targets) = git::credential_helper_targets(value) else {
         return false;
     };
-    let Some(config_argument) = arguments.strip_suffix(" credential-helper") else {
-        return false;
-    };
-    if config_argument.trim().is_empty() {
-        return false;
-    }
-    if quoted_program == git::shell_quote(&current_binary()) {
+    let binary = current_binary();
+    if targets.program == Path::new(&binary) {
         return true;
     }
-    let program = quoted_program
-        .strip_prefix('\'')
-        .and_then(|program| program.strip_suffix('\''))
-        .unwrap_or(quoted_program);
-    Path::new(program)
+    targets
+        .program
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|name| name == "ghis")
+}
+
+/// Warn when a repository binding still points at a helper program or config
+/// path that does not exist on this machine.
+///
+/// `repository_needs_repair` only runs when a Profile can be resolved, so a
+/// repository copied to a machine without that Profile would otherwise fail
+/// inside Git with no ghis context.  This runs before a sensitive Git
+/// operation and names the stale path and the repair command.
+fn stale_credential_helper_warning(ctx: &AppContext) -> Result<Option<String>> {
+    let Some(repository) = ctx.repository.as_ref() else {
+        return Ok(None);
+    };
+    let keys = repo::local_config_keys_matching(repository, r"^credential\.https://.*\.helper$")?;
+    for key in keys {
+        let values = repo::local_config_values(repository, &key)?;
+        if let Some(warning) = stale_helper_warning(&values) {
+            return Ok(Some(warning));
+        }
+    }
+    Ok(None)
+}
+
+fn stale_helper_warning(values: &[String]) -> Option<String> {
+    for value in values {
+        if !is_managed_credential_helper(value) {
+            continue;
+        }
+        let Some(targets) = git::credential_helper_targets(value) else {
+            continue;
+        };
+        let mut missing = Vec::new();
+        if !git::credential_helper_program_is_usable(&targets.program) {
+            missing.push(format!("可执行文件 {}", targets.program.display()));
+        }
+        if targets.config.is_absolute() && !targets.config.is_file() {
+            missing.push(format!("配置文件 {}", targets.config.display()));
+        }
+        if !missing.is_empty() {
+            return Some(format!(
+                "仓库绑定的 credential helper 指向不存在的 {}；如果仓库是从其他机器复制来的，请运行 `ghis use <profile>` 重新绑定，或运行 `ghis unbind` 解除绑定",
+                missing.join("和")
+            ));
+        }
+    }
+    None
 }
 
 fn current_binary() -> String {
@@ -4109,6 +4149,46 @@ mod tests {
             identities: None,
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn stale_helper_warning_names_missing_targets_and_ignores_other_helpers() {
+        let temp = tempdir().expect("temporary directory");
+        let binary = temp.path().join("old/bin/ghis");
+        let config = temp.path().join("old/config.toml");
+        let helper = format!(
+            "!'{}' --config '{}' credential-helper",
+            binary.display(),
+            config.display()
+        );
+        assert!(stale_helper_warning(&["store".into()]).is_none());
+        let warning = stale_helper_warning(&[String::new(), helper]).expect("warning");
+        assert!(warning.contains("可执行文件"), "{warning}");
+        assert!(warning.contains("配置文件"), "{warning}");
+        assert!(warning.contains("ghis use <profile>"), "{warning}");
+    }
+
+    #[test]
+    fn stale_helper_warning_is_quiet_when_targets_exist() {
+        let temp = tempdir().expect("temporary directory");
+        let binary = temp.path().join("bin/ghis");
+        let config = temp.path().join("ghis.toml");
+        std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directory");
+        std::fs::write(&binary, "").expect("binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&binary).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&binary, permissions).expect("permissions");
+        }
+        std::fs::write(&config, "").expect("config");
+        let helper = format!(
+            "!'{}' --config '{}' credential-helper",
+            binary.display(),
+            config.display()
+        );
+        assert!(stale_helper_warning(&[helper]).is_none());
     }
 
     fn git_identity(name: &str, email: &str) -> git::GitIdentity {

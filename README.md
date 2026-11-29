@@ -127,7 +127,7 @@ Profile 如何解析、绑定如何写入 worktree，以及配置片段如何让
 ghis doctor
 ```
 
-`doctor` 只读，检查范围包括 system/global/local/worktree/命令行所有 Git 配置作用域、相关环境变量、SSH 配置、全局基线状态以及 ghis 自己的绑定。它还会验证 ghis 写入仓库的 credential helper 所指向的可执行文件与配置文件是否仍然存在：从其他机器整体复制来的仓库会保留旧机器的绝对路径，这项检查会直接报错并提示重新绑定。它不依赖"值是否等于当前 Profile"：任何不是 ghis 写入的身份、签名或凭据设置都会在"外部来源"层报出，并给出手动清理命令。输出按"外部来源 / 全局基线 / ghis 状态 / 当前仓库 / 外部依赖"分层；`--json` 的 `findings` 数组（schema v3）包含 `layer`、`code`、`severity`、`source`、`key`、`value`、`impact` 和 `repair`。`ghis check` 是给 agent 预检用的快速子集，只检查外部 Git/环境变量和当前上下文。
+`doctor` 只读，检查范围包括 system/global/local/worktree/命令行所有 Git 配置作用域、相关环境变量、SSH 配置、全局基线状态以及 ghis 自己的绑定。它还会验证 ghis 写入仓库的 credential helper 所指向的可执行文件与配置文件是否仍然存在：从其他机器整体复制来的仓库会保留旧机器的绝对路径，这项检查会直接报错并提示重新绑定；经 shell wrapper 运行的敏感 Git 操作也会在执行前给出同样的提示，不会等到 Git 在凭据阶段失败。它不依赖"值是否等于当前 Profile"：任何不是 ghis 写入的身份、签名或凭据设置都会在"外部来源"层报出，并给出手动清理命令。输出按"外部来源 / 全局基线 / ghis 状态 / 当前仓库 / 外部依赖"分层；`--json` 的 `findings` 数组（schema v3）包含 `layer`、`code`、`severity`、`source`、`key`、`value`、`impact` 和 `repair`。`ghis check` 是给 agent 预检用的快速子集，只检查外部 Git/环境变量和当前上下文。
 
 按步骤排查见 [Wiki：故障排查](https://github.com/Xe0rF/ghis/wiki/Troubleshooting)。远程开发和 `forwarded-agent` 见 [Wiki：远程开发与 SSH Agent 转发](https://github.com/Xe0rF/ghis/wiki/Remote-Development-and-Agent-Forwarding)。
 
