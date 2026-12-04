@@ -719,7 +719,7 @@ pub fn unbind_repository(ctx: &AppContext) -> Result<()> {
     }
     remove_managed_credential_helpers(repository)?;
     if git::supports_named_hooks() {
-        let _ = git::remove_named_hooks(repository);
+        git::remove_named_hooks(repository)?;
     }
     forget_repository(ctx, AuditAction::Unbind);
     Ok(())
