@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use fd_lock::RwLock;
 use ghis::agent_context::{AgentContext, AgentContextFormat};

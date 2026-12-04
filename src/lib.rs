@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Library implementation for `ghis`.
 //!
 //! The binary is intentionally thin: keeping the repository, configuration,
