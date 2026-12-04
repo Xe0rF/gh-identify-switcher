@@ -322,20 +322,12 @@ impl CommandRunner for SystemCommandRunner {
                 command: display.clone(),
                 source,
             })?;
-        let redactor = Redactor::new(command.secrets());
         let output = CommandOutput {
             status: output.status,
             stdout: output.stdout,
             stderr: output.stderr,
             duration: started.elapsed(),
         };
-        // A child may echo an injected token.  Keep captured bytes useful for
-        // callers, but make failures/logging safe through the redacted helper.
-        if !output.success() {
-            let _ = redactor.redact_bytes(&output.stderr);
-        }
-        // Keep the mutable binding to make it explicit that output ownership
-        // belongs to the caller; no logging happens here.
         Ok(output)
     }
 
