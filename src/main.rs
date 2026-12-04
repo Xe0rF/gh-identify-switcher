@@ -778,7 +778,7 @@ fn agent_command(
 ) -> app::Result<i32> {
     match command {
         AgentCommand::Run { target, cwd, args } => {
-            let cwd = cwd.unwrap_or(std::env::current_dir()?);
+            let cwd = working_directory(cwd)?;
             let context = AgentContext::from_app(&context(path, explicit, &cwd)?);
             let binary = PathBuf::from(agent_binary());
             let shims = ghis::agent::SessionShims::create(&binary)?;
@@ -949,12 +949,23 @@ fn agent_command(
 
 fn claude_settings_path(scope: AgentScope, project: Option<PathBuf>) -> app::Result<PathBuf> {
     match scope {
-        AgentScope::Project => Ok(project
-            .unwrap_or(std::env::current_dir()?)
-            .join(".claude/settings.local.json")),
+        AgentScope::Project => Ok(working_directory(project)?.join(".claude/settings.local.json")),
         AgentScope::User => Ok(platform::user_home()
             .map_err(|error| app::AppError::Message(format!("无法解析用户目录：{error}")))?
             .join(".claude/settings.json")),
+    }
+}
+fn working_directory(path: Option<PathBuf>) -> app::Result<PathBuf> {
+    working_directory_with(path, std::env::current_dir)
+}
+
+fn working_directory_with(
+    path: Option<PathBuf>,
+    current: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> app::Result<PathBuf> {
+    match path {
+        Some(path) => Ok(path),
+        None => Ok(current()?),
     }
 }
 fn agent_binary() -> String {
@@ -1091,7 +1102,7 @@ fn agent_context(
     explicit: Option<&str>,
     args: ContextArgs,
 ) -> app::Result<i32> {
-    let cwd = args.cwd.unwrap_or(std::env::current_dir()?);
+    let cwd = working_directory(args.cwd)?;
     let context = context(path, explicit, cwd)?;
     let context = AgentContext::from_app(&context);
     if args.require_resolved {
@@ -1198,7 +1209,7 @@ fn onboard(path: Option<&Path>, args: OnboardArgs) -> app::Result<i32> {
     }
 
     let (paths, config) = load_config_with_mode(path, ConfigLoadMode::AllowCreate)?;
-    let target = args.repo.unwrap_or(std::env::current_dir()?);
+    let target = working_directory(args.repo)?;
     let repository = match ghis::repo::discover(&target) {
         Ok(repository) => Some(repository),
         Err(ghis::repo::RepoError::NotRepository { .. }) => None,
@@ -1832,9 +1843,7 @@ fn update_profile_from_args(profile: &mut Profile, args: ProfileEditArgs) {
 }
 
 fn use_profile(path: Option<&Path>, id: &str, repo: Option<&Path>) -> app::Result<i32> {
-    let cwd = repo
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
+    let cwd = working_directory(repo.map(Path::to_path_buf))?;
     let ctx = context(path, Some(id), cwd)?;
     app::bind_repository(&ctx, id)?;
     println!("已绑定 Profile `{id}`。");
@@ -1849,9 +1858,7 @@ fn use_profile(path: Option<&Path>, id: &str, repo: Option<&Path>) -> app::Resul
 }
 
 fn unbind(path: Option<&Path>, repo: Option<&Path>) -> app::Result<i32> {
-    let cwd = repo
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
+    let cwd = working_directory(repo.map(Path::to_path_buf))?;
     let ctx = context(path, None, cwd)?;
     app::unbind_repository(&ctx)?;
     println!("已解除仓库的 ghis profile 绑定。");
@@ -2331,11 +2338,11 @@ fn doctor(
         );
     }
     let shell_integration = doctor_shell_integration(&ctx)?;
-    let diagnostic_cwd = ctx
-        .repository
-        .as_ref()
-        .map(|repository| repository.command_dir().to_path_buf())
-        .unwrap_or(std::env::current_dir()?);
+    let diagnostic_cwd = working_directory(
+        ctx.repository
+            .as_ref()
+            .map(|repository| repository.command_dir().to_path_buf()),
+    )?;
     let mut report = match diagnostics::scan_git_config(
         &diagnostic_cwd,
         &ctx.paths,
@@ -2902,12 +2909,11 @@ struct CheckReport {
 /// not start `ssh -G`, query GitHub or inspect tools; that is `doctor`'s job.
 fn check(path: Option<&Path>, explicit: Option<&str>, args: CheckArgs) -> app::Result<i32> {
     let ctx = context(path, explicit, std::env::current_dir()?)?;
-    let cwd = ctx
-        .repository
-        .as_ref()
-        .map_or(std::env::current_dir()?, |repo| {
-            repo.command_dir().to_path_buf()
-        });
+    let cwd = working_directory(
+        ctx.repository
+            .as_ref()
+            .map(|repo| repo.command_dir().to_path_buf()),
+    )?;
     let mut findings = diagnostics::scan_git_config(
         &cwd,
         &ctx.paths,
@@ -3478,7 +3484,7 @@ fn teardown(path: Option<&Path>, args: TeardownArgs) -> app::Result<i32> {
     let home = shell_home()?;
     let startup_file = renderer.startup_file(&home);
     let init_file = paths.config_dir.join(renderer.spec().init_file_name());
-    let cwd = args.repo.unwrap_or(std::env::current_dir()?);
+    let cwd = working_directory(args.repo)?;
     let ctx = match context(path, None, &cwd) {
         Ok(ctx) => Some(ctx),
         Err(error) if args.purge => {
@@ -3934,6 +3940,22 @@ fn write_stdout(bytes: &[u8]) -> app::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn working_directory_prefers_an_explicit_path_without_reading_the_cwd() {
+        let explicit = PathBuf::from("/explicit");
+        let resolved = working_directory_with(Some(explicit.clone()), || {
+            panic!("the current directory must not be read for an explicit path")
+        });
+        assert_eq!(resolved.expect("explicit path"), explicit);
+    }
+
+    #[test]
+    fn working_directory_falls_back_to_the_cwd() {
+        let expected = PathBuf::from("/from-cwd");
+        let resolved = working_directory_with(None, || Ok(expected.clone()));
+        assert_eq!(resolved.expect("fallback"), expected);
+    }
 
     #[test]
     fn cli_short_options_are_conflict_free() {
