@@ -3014,10 +3014,10 @@ fn doctor_shell_integration(ctx: &AppContext) -> app::Result<DoctorShellIntegrat
             renderer.integration_is_installed(&startup_file, &init_file, "ghis")
         })
         .unwrap_or(false);
-    let repository_bound = ctx
-        .repository
-        .as_ref()
-        .is_some_and(repository_has_ghis_persistence);
+    let repository_bound = match ctx.repository.as_ref() {
+        Some(repository) => repository_has_ghis_persistence(repository)?,
+        None => false,
+    };
     let state = classify_shell_integration(health, setup_installed, repository_bound);
     Ok(DoctorShellIntegration {
         state,
@@ -3031,47 +3031,39 @@ fn doctor_shell_integration(ctx: &AppContext) -> app::Result<DoctorShellIntegrat
     })
 }
 
-fn repository_has_ghis_persistence(repository: &ghis::repo::Repository) -> bool {
-    if ghis::repo::local_config(repository, app::PROFILE_CONFIG_KEY)
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        return true;
+fn repository_has_ghis_persistence(repository: &ghis::repo::Repository) -> app::Result<bool> {
+    if ghis::repo::local_config(repository, app::PROFILE_CONFIG_KEY)?.is_some() {
+        return Ok(true);
     }
 
     let include_keys = ghis::repo::local_config_keys_matching(
         repository,
         r"^(include\.path|includeif\..*\.path)$",
-    )
-    .unwrap_or_default();
-    if include_keys.iter().any(|key| {
-        ghis::repo::local_config_values(repository, key)
-            .unwrap_or_default()
-            .iter()
-            .any(|value| path_is_ghis_fragment(value))
-    }) {
-        return true;
+    )?;
+    for key in &include_keys {
+        let values = ghis::repo::local_config_values(repository, key)?;
+        if values.iter().any(|value| path_is_ghis_fragment(value)) {
+            return Ok(true);
+        }
     }
 
     let helper_keys =
-        ghis::repo::local_config_keys_matching(repository, r"^credential\..*\.helper$")
-            .unwrap_or_default();
-    if helper_keys.iter().any(|key| {
-        ghis::repo::local_config_values(repository, key)
-            .unwrap_or_default()
+        ghis::repo::local_config_keys_matching(repository, r"^credential\..*\.helper$")?;
+    for key in &helper_keys {
+        let values = ghis::repo::local_config_values(repository, key)?;
+        if values
             .iter()
             .any(|value| is_ghis_credential_helper_marker(value))
-    }) {
-        return true;
+        {
+            return Ok(true);
+        }
     }
 
-    ghis::repo::local_config_keys_matching(
+    let hook_keys = ghis::repo::local_config_keys_matching(
         repository,
         r"^hook\.ghis-[^.]+\.(command|event|enabled|parallel)$",
-    )
-    .map(|keys| !keys.is_empty())
-    .unwrap_or(false)
+    )?;
+    Ok(!hook_keys.is_empty())
 }
 
 fn path_is_ghis_fragment(value: &str) -> bool {
@@ -4098,7 +4090,7 @@ mod tests {
                 .expect("git init");
             assert!(init.success());
             let repository = ghis::repo::discover(directory.path()).expect("discover repository");
-            assert!(!repository_has_ghis_persistence(&repository));
+            assert!(!repository_has_ghis_persistence(&repository).expect("persistence query"));
 
             let configured = std::process::Command::new("git")
                 .args(["config", "--local", key, value])
@@ -4109,7 +4101,7 @@ mod tests {
                 .expect("write local config");
             assert!(configured.success(), "failed to write {key}");
             assert!(
-                repository_has_ghis_persistence(&repository),
+                repository_has_ghis_persistence(&repository).expect("persistence query"),
                 "failed to detect {key}"
             );
         }
